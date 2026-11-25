@@ -105,6 +105,8 @@ button:disabled { opacity: .45; cursor: default; }
 .recs .item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .recs .name { font: .8rem var(--f-num); color: var(--muted); }
 .recs audio { width: 100%; max-width: 360px; height: 36px; }
+.recs .status { font-size: .8rem; color: var(--muted); }
+.recs .status.todo { color: var(--low); }
 
 /* glass: match the voice to the glass's own pitch */
 .glass-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
@@ -190,6 +192,7 @@ button:disabled { opacity: .45; cursor: default; }
   </section>
   <div id="micInfo" class="mic">マイクの状態は「はじめる」のあとに出ます。</div>
   <div id="msg" class="msg" hidden></div>
+  <p id="recsNote" class="mic" hidden>録音は、自動でこの端末に残ります。「消す」まで消えません。ただ、しばらくこのページを開かないとブラウザが片づけることがあるので、早めに「保存」してください。</p>
   <section id="recs" class="panel recs" aria-label="録音"></section>
 
 </main>
@@ -679,6 +682,51 @@ button:disabled { opacity: .45; cursor: default; }
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     $('#recLabel').textContent = on ? '録音を止める ' + fmtClock(performance.now() - state.rec.t0) : '録音';
   }
+  // Every second of a recording is written to the phone (IndexedDB) as it arrives, so a recording is kept
+  // even when 「保存」 is forgotten, the page is closed, or the phone stops the page in the middle.
+  // It stays until 「消す」. 「保存」 sends a copy out (share sheet, or a download).
+  const recDb = (() => {
+    let dbp = null;
+    const open = () => dbp ||= new Promise((res, rej) => {
+      if (!window.indexedDB) { rej(new Error('no indexedDB')); return; }
+      const r = indexedDB.open('hibiki-recs', 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore('recs', { keyPath: 'id' }); r.result.createObjectStore('chunks'); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const done = (t) => new Promise((res, rej) => { t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error); });
+    const range = (id) => IDBKeyRange.bound([id, 0], [id, Infinity]);
+    return {
+      async putMeta(m) { const t = (await open()).transaction('recs', 'readwrite'); t.objectStore('recs').put(m); return done(t); },
+      async putChunk(id, seq, blob) { const t = (await open()).transaction('chunks', 'readwrite'); t.objectStore('chunks').put(blob, [id, seq]); return done(t); },
+      async remove(id) {
+        const t = (await open()).transaction(['recs', 'chunks'], 'readwrite');
+        t.objectStore('recs').delete(id); t.objectStore('chunks').delete(range(id));
+        return done(t);
+      },
+      // all requests are sent at once, so the transaction does not close between them
+      async all() {
+        const t = (await open()).transaction(['recs', 'chunks'], 'readonly');
+        const get = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+        const [metas, keys, blobs] = await Promise.all([get(t.objectStore('recs').getAll()),
+          get(t.objectStore('chunks').getAllKeys()), get(t.objectStore('chunks').getAll())]);
+        return metas.map((m) => {
+          const parts = keys.map((k, i) => [k, blobs[i]]).filter(([k]) => k[0] === m.id).sort((a, b) => a[0][1] - b[0][1]).map(([, b]) => b);
+          return { meta: m, blob: parts.length ? new Blob(parts, { type: m.type }) : null };
+        });
+      },
+    };
+  })();
+  let recDbOk = true;
+  function recDbFailed(e) {
+    if (!recDbOk) return;
+    recDbOk = false;
+    showMsg('この端末には録音を自動で残せません（' + (e && e.name || e) + '）。録音のあと、閉じる前に「保存」を押してください。');
+  }
+  function recName(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `hibiki_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  }
   function startRec() {
     if (state.mode !== 'mic' || !state.stream || state.rec) return;
     const type = recType();
@@ -686,9 +734,21 @@ button:disabled { opacity: .45; cursor: default; }
     let mr;
     try { mr = new MediaRecorder(state.stream, type ? { mimeType: type, audioBitsPerSecond: 128000 } : undefined); }
     catch (e) { showMsg('録音を始められませんでした（' + (e && e.name || e) + '）。'); return; }
-    const chunks = [];
-    mr.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-    mr.onstop = () => { if (chunks.length) addRecording(new Blob(chunks, { type: mr.mimeType || type || 'audio/webm' })); };
+    const chunks = [], start = new Date();
+    const meta = { id: start.getTime(), base: recName(start), type: mr.mimeType || type || 'audio/webm', done: false, saved: false };
+    try { navigator.storage?.persist?.(); } catch {}
+    let writes = recDbOk ? recDb.putMeta(meta).catch(recDbFailed) : Promise.resolve();
+    mr.ondataavailable = (e) => {
+      if (!e.data || !e.data.size) return;
+      const seq = chunks.length; chunks.push(e.data);
+      if (recDbOk) writes = writes.then(() => recDbOk && recDb.putChunk(meta.id, seq, e.data)).catch(recDbFailed);
+    };
+    mr.onstop = () => {
+      if (!chunks.length) { if (recDbOk) writes.then(() => recDb.remove(meta.id)).catch(() => {}); return; }
+      meta.done = true;
+      if (recDbOk) writes = writes.then(() => recDbOk && recDb.putMeta(meta)).catch(recDbFailed);
+      addRecording(new Blob(chunks, { type: meta.type }), meta);
+    };
     mr.start(1000);
     state.rec = { mr, t0: performance.now(), timer: setInterval(recUi, 250) };
     recUi();
@@ -699,24 +759,50 @@ button:disabled { opacity: .45; cursor: default; }
     try { if (mr.state !== 'inactive') mr.stop(); } catch {}
     recUi();
   }
-  function addRecording(blob) {
-    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  function recsNote() { $('#recsNote').hidden = !$('#recs').children.length; }
+  function addRecording(blob, meta, append) {
     const ext = /mp4|aac|m4a/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
-    const name = `hibiki_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+    const name = meta.base + '.' + ext;
     const url = URL.createObjectURL(blob);
     const item = document.createElement('div'); item.className = 'item';
     const audio = document.createElement('audio'); audio.controls = true; audio.preload = 'metadata'; audio.src = url;
+    const status = document.createElement('span'); status.className = 'status';
+    const showStatus = () => {
+      status.textContent = meta.saved ? '保存しました' : recDbOk ? 'まだ保存していません（この端末に残っています）' : 'まだ保存していません';
+      status.classList.toggle('todo', !meta.saved);
+    };
+    const markSaved = () => { meta.saved = true; showStatus(); if (recDbOk) recDb.putMeta(meta).catch(() => {}); };
     const save = document.createElement('button'); save.type = 'button'; save.textContent = '保存';
     save.addEventListener('click', async () => {
       const file = new File([blob], name, { type: blob.type });
-      if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+      if (navigator.canShare?.({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); markSaved(); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+      }
       const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      markSaved();
     });
     const del = document.createElement('button'); del.type = 'button'; del.textContent = '消す';
-    del.addEventListener('click', () => { URL.revokeObjectURL(url); item.remove(); });
-    const label = document.createElement('span'); label.className = 'name'; label.textContent = name;
-    item.append(audio, save, del, label);
-    $('#recs').prepend(item);
+    del.addEventListener('click', () => {
+      if (!meta.saved && !confirm('この録音はまだ保存していません。消しますか？')) return;
+      URL.revokeObjectURL(url); item.remove(); recsNote();
+      if (recDbOk) recDb.remove(meta.id).catch(() => {});
+    });
+    const label = document.createElement('span'); label.className = 'name';
+    label.textContent = name + (meta.done ? '' : '（途中で止まった録音）');
+    item.append(audio, save, del, label, status);
+    showStatus();
+    append ? $('#recs').append(item) : $('#recs').prepend(item);
+    recsNote();
+  }
+  // show what was kept from earlier visits, newest first
+  async function loadRecordings() {
+    let list;
+    try { list = await recDb.all(); } catch (e) { recDbFailed(e); return; }
+    list.sort((a, b) => b.meta.id - a.meta.id);
+    for (const { meta, blob } of list) {
+      if (!blob) { recDb.remove(meta.id).catch(() => {}); continue; }
+      addRecording(blob, meta, true);
+    }
   }
 
   // ---------- coming back from another screen ----------
@@ -768,7 +854,7 @@ button:disabled { opacity: .45; cursor: default; }
   $('#startBtn').addEventListener('click', () => (state.mode === 'mic' || state.mode === 'test') ? stop() : startMic());
   $('#recBtn').addEventListener('click', () => state.rec ? stopRec() : startRec());
   $('#reloadBtn').addEventListener('click', () => {
-    if ($('#recs').children.length && !confirm('読み込み直すと、録音した音は消えます。先に「保存」してください。読み込み直しますか？')) return;
+    if (state.rec && !confirm('録音中です。読み込み直すと、録音はそこで止まります（そこまでの分は残ります）。読み込み直しますか？')) return;
     location.reload();
   });
   $('#glassBtn').addEventListener('click', startCapture);
@@ -793,6 +879,7 @@ button:disabled { opacity: .45; cursor: default; }
   try { const t = parseFloat(localStorage.getItem(G_KEY)); if (t >= 100 && t <= 5000) { state.glass.target = t; $('#glassHz').value = t.toFixed(1); } } catch {}
   drawAll();
   drawGlass(0);
+  loadRecordings();
 })();
 
 // offline copy (sw.js). Skipped on localhost so edits show up at once; add ?sw=1 to test it there.
