@@ -184,6 +184,10 @@ button:disabled { opacity: .45; cursor: default; }
     <button id="startBtn" class="primary" type="button">はじめる</button>
     <button id="recBtn" class="rec" type="button" aria-pressed="false" disabled><span class="dot"></span><span id="recLabel">録音</span></button>
     <button id="testBtn" type="button" aria-pressed="false">テスト音 D4</button>
+    <div class="seg" role="group" aria-label="テスト音の高さ">
+      <button id="pitchD4" type="button" aria-pressed="true">D4</button>
+      <button id="pitchC3" type="button" aria-pressed="false">C3</button>
+    </div>
     <div class="seg" role="group" aria-label="表示する範囲">
       <button id="rangeVoice" type="button" aria-pressed="true">声 80Hz〜8kHz</button>
       <button id="rangeWide" type="button" aria-pressed="false">広く 40Hz〜20kHz</button>
@@ -202,12 +206,13 @@ button:disabled { opacity: .45; cursor: default; }
   'use strict';
   const $ = (s) => document.querySelector(s);
   const FFT = 8192, HIST_MS = 15000, GATE_DBFS = -55;
-  const TEST_HZ = 293.66; // D4: the pitch of the daily reference recording
+  // test tone pitches: D4 = the daily reference recording; C3 = the low drone found in the car (2026-11-30)
+  const TEST_PITCHES = { D4: 293.66, C3: 130.81 }, P_KEY = 'hibiki-test-pitch';
   const Z_LOW = -28, Z_GOOD = -18, M_MIN = -45, M_MAX = 0;
   const RANGES = { voice: [80, 8000], wide: [40, 20000] };
 
   const state = {
-    mode: 'sample', ctx: null, analyser: null, stream: null, src: null, test: null, testRing: true,
+    mode: 'sample', ctx: null, analyser: null, stream: null, src: null, test: null, testRing: true, testPitch: 'D4',
     range: 'voice', buf: null, tbuf: null, binHz: 48000 / FFT, sprEma: null, hist: [], quietSince: 0,
     wake: null, raf: 0, rec: null, zeroFrames: 0,
     fine: null, fbuf: null,
@@ -647,10 +652,11 @@ button:disabled { opacity: .45; cursor: default; }
     await ensureContext();
     disconnectSources();
     const c = state.ctx;
-    // a sawtooth "ah" at D4 (the practice pitch): two vowel formants, a gentle roll-off, and an optional ring near 2.9 kHz.
+    // a sawtooth "ah" at the chosen pitch: two vowel formants, a gentle roll-off, and an optional ring near 2.9 kHz.
     // It also plays on the speaker, so it works as the reference pitch and as an example of the ring.
-    const osc = c.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = TEST_HZ;
-    const vib = c.createOscillator(), vibAmt = c.createGain(); vib.frequency.value = 5.5; vibAmt.gain.value = 3.3;
+    const hz = TEST_PITCHES[state.testPitch];
+    const osc = c.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = hz;
+    const vib = c.createOscillator(), vibAmt = c.createGain(); vib.frequency.value = 5.5; vibAmt.gain.value = hz * .0112;
     vib.connect(vibAmt); vibAmt.connect(osc.frequency);
     const pk = (f, q, gain) => { const b = c.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = q; b.gain.value = gain; return b; };
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1300; lp.Q.value = .6;
@@ -663,7 +669,7 @@ button:disabled { opacity: .45; cursor: default; }
     osc.start(); vib.start();
     state.test = { osc, vib, out, spk };
     state.mode = 'test';
-    $('#micInfo').textContent = 'テスト音（D4 約294Hz・ア・' + (state.testRing ? '響きあり' : '響きなし')
+    $('#micInfo').textContent = `テスト音（${state.testPitch} 約${Math.round(hz)}Hz・ア・` + (state.testRing ? '響きあり' : '響きなし')
       + '）を鳴らしています。もう一度押すと響きのあり・なしが切り替わります。「止める」で止まります。';
     run();
   }
@@ -832,7 +838,7 @@ button:disabled { opacity: .45; cursor: default; }
     $('#startBtn').textContent = '止める';
     recUi();
     $('#testBtn').setAttribute('aria-pressed', state.mode === 'test' ? 'true' : 'false');
-    $('#testBtn').textContent = state.mode === 'test' ? (state.testRing ? 'テスト音 D4：響きあり' : 'テスト音 D4：響きなし') : 'テスト音 D4';
+    testLabel();
     state.hist = []; state.sprEma = null; state.quietSince = 0;
     state.glass.hist = []; state.glass.ema = null; state.glass.inSince = 0; glassStatus();
     cancelAnimationFrame(state.raf); frame();
@@ -844,7 +850,7 @@ button:disabled { opacity: .45; cursor: default; }
     disconnectSources();
     state.mode = 'stopped';
     $('#startBtn').textContent = 'はじめる';
-    $('#testBtn').setAttribute('aria-pressed', 'false'); $('#testBtn').textContent = 'テスト音 D4';
+    $('#testBtn').setAttribute('aria-pressed', 'false'); testLabel();
     $('#modeBadge').textContent = '止めています';
     recUi();
     state.glass.cap = null; glassStatus();
@@ -860,6 +866,20 @@ button:disabled { opacity: .45; cursor: default; }
   $('#glassBtn').addEventListener('click', startCapture);
   $('#glassHz').addEventListener('change', (e) => setGlassTarget(parseFloat(e.target.value), true));
   $('#testBtn').addEventListener('click', () => { if (state.mode === 'test') state.testRing = !state.testRing; startTest(); });
+  function testLabel() {
+    const p = state.testPitch, on = state.mode === 'test';
+    $('#testBtn').textContent = 'テスト音 ' + p + (on ? (state.testRing ? '：響きあり' : '：響きなし') : '');
+    for (const k of Object.keys(TEST_PITCHES)) $('#pitch' + k).setAttribute('aria-pressed', k === p ? 'true' : 'false');
+  }
+  function setTestPitch(p, save) {
+    if (!TEST_PITCHES[p]) return;
+    state.testPitch = p;
+    if (save) try { localStorage.setItem(P_KEY, p); } catch {}
+    testLabel();
+    if (state.mode === 'test') startTest(); // switch the sounding tone at once
+  }
+  for (const k of Object.keys(TEST_PITCHES)) $('#pitch' + k).addEventListener('click', () => setTestPitch(k, true));
+  try { setTestPitch(localStorage.getItem(P_KEY) || 'D4', false); } catch { testLabel(); }
   for (const [id, r] of [['#rangeVoice', 'voice'], ['#rangeWide', 'wide']]) {
     $(id).addEventListener('click', () => {
       state.range = r;
