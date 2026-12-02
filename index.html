@@ -183,15 +183,8 @@ button:disabled { opacity: .45; cursor: default; }
   <section class="controls">
     <button id="startBtn" class="primary" type="button">はじめる</button>
     <button id="recBtn" class="rec" type="button" aria-pressed="false" disabled><span class="dot"></span><span id="recLabel">録音</span></button>
-    <button id="testBtn" type="button" aria-pressed="false">テスト音 D4</button>
-    <div class="seg" role="group" aria-label="テスト音の高さ">
-      <button id="pitchD4" type="button" aria-pressed="true">D4</button>
-      <button id="pitchC3" type="button" aria-pressed="false">C3</button>
-    </div>
-    <div class="seg" role="group" aria-label="表示する範囲">
-      <button id="rangeVoice" type="button" aria-pressed="true">声 80Hz〜8kHz</button>
-      <button id="rangeWide" type="button" aria-pressed="false">広く 40Hz〜20kHz</button>
-    </div>
+    <button id="pitchD4" type="button" aria-pressed="false" aria-label="テスト音 D4">D4</button>
+    <button id="pitchC3" type="button" aria-pressed="false" aria-label="テスト音 C3">C3</button>
     <button id="reloadBtn" type="button" title="読み込み直す" aria-label="読み込み直す">↻</button>
   </section>
   <div id="micInfo" class="mic">マイクの状態は「はじめる」のあとに出ます。</div>
@@ -208,13 +201,13 @@ button:disabled { opacity: .45; cursor: default; }
   const $ = (s) => document.querySelector(s);
   const FFT = 8192, HIST_MS = 15000, GATE_DBFS = -55;
   // test tone pitches: D4 = the daily reference recording; C3 = the low drone found in the car (2026-11-30)
-  const TEST_PITCHES = { D4: 293.66, C3: 130.81 }, P_KEY = 'hibiki-test-pitch';
+  const TEST_PITCHES = { D4: 293.66, C3: 130.81 };
   const Z_LOW = -28, Z_GOOD = -18, M_MIN = -45, M_MAX = 0;
-  const RANGES = { voice: [80, 8000], wide: [40, 20000] };
+  const RANGE = [80, 8000], TICKS = [100, 200, 500, 1000, 2000, 3000, 5000, 8000];
 
   const state = {
-    mode: 'sample', ctx: null, analyser: null, stream: null, src: null, test: null, testRing: true, testPitch: 'D4',
-    range: 'voice', buf: null, tbuf: null, binHz: 48000 / FFT, sprEma: null, hist: [], quietSince: 0,
+    mode: 'sample', ctx: null, analyser: null, stream: null, src: null, test: null, testPitch: 'D4',
+    buf: null, tbuf: null, binHz: 48000 / FFT, sprEma: null, hist: [], quietSince: 0,
     wake: null, raf: 0, rec: null, zeroFrames: 0,
     fine: null, fbuf: null,
     glass: { target: null, cap: null, ema: null, hist: [], inSince: 0, best: 0 },
@@ -263,7 +256,7 @@ button:disabled { opacity: .45; cursor: default; }
   function analyse(buf, levelDb) {
     const [low] = bandMax(buf, 70, 2000);
     const [high] = bandMax(buf, 2000, 4000);
-    const [r0, r1] = RANGES[state.range];
+    const [r0, r1] = RANGE;
     const [, pi] = bandMax(buf, Math.max(r0, 50), r1);
     const voiced = levelDb === null || levelDb > GATE_DBFS;
     return { spr: high - low, peak: peakFreq(buf, pi), voiced };
@@ -294,7 +287,7 @@ button:disabled { opacity: .45; cursor: default; }
   function drawSpectrum(buf) {
     const [g, W, H] = fitCanvas(spec);
     const padL = 30, padR = 8, padT = 8, padB = 20, w = W - padL - padR, h = H - padT - padB;
-    const [f0, f1] = RANGES[state.range], lf0 = Math.log(f0), lspan = Math.log(f1) - lf0;
+    const [f0, f1] = RANGE, lf0 = Math.log(f0), lspan = Math.log(f1) - lf0;
     const X = (f) => padL + (Math.log(f) - lf0) / lspan * w;
     const F = (x) => Math.exp(lf0 + (x - padL) / w * lspan);
     const DB_MIN = -70, Y = (db) => padT + (-Math.max(DB_MIN, Math.min(0, db)) / -DB_MIN) * h;
@@ -313,7 +306,7 @@ button:disabled { opacity: .45; cursor: default; }
       const y = Math.round(Y(db)) + .5; g.beginPath(); g.moveTo(padL, y); g.lineTo(padL + w, y); g.stroke();
       if (db % 20 === 0) g.fillText(db === 0 ? '0' : '−' + (-db), padL - 4, y);
     }
-    const ticks = state.range === 'voice' ? [100, 200, 500, 1000, 2000, 3000, 5000, 8000] : [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+    const ticks = TICKS;
     g.textAlign = 'center'; g.textBaseline = 'top';
     for (const f of ticks) {
       const x = Math.round(X(f)) + .5; g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + h); g.stroke();
@@ -653,7 +646,7 @@ button:disabled { opacity: .45; cursor: default; }
     await ensureContext();
     disconnectSources();
     const c = state.ctx;
-    // a sawtooth "ah" at the chosen pitch: two vowel formants, a gentle roll-off, and an optional ring near 2.9 kHz.
+    // a sawtooth "ah" at the chosen pitch: two vowel formants, a gentle roll-off, and a ring near 2.9 kHz.
     // It also plays on the speaker, so it works as the reference pitch and as an example of the ring.
     const hz = TEST_PITCHES[state.testPitch];
     const osc = c.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = hz;
@@ -661,7 +654,7 @@ button:disabled { opacity: .45; cursor: default; }
     vib.connect(vibAmt); vibAmt.connect(osc.frequency);
     const pk = (f, q, gain) => { const b = c.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = q; b.gain.value = gain; return b; };
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1300; lp.Q.value = .6;
-    const f1 = pk(700, 3, 9), f2 = pk(1150, 3, 6), ring = pk(2900, 4, state.testRing ? 24 : 0);
+    const f1 = pk(700, 3, 9), f2 = pk(1150, 3, 6), ring = pk(2900, 4, 24);
     const out = c.createGain(); out.gain.value = .25;
     osc.connect(f1); f1.connect(f2); f2.connect(lp); lp.connect(ring); ring.connect(out); out.connect(state.analyser);
     const spk = c.createGain(), t = c.currentTime;
@@ -670,8 +663,7 @@ button:disabled { opacity: .45; cursor: default; }
     osc.start(); vib.start();
     state.test = { osc, vib, out, spk };
     state.mode = 'test';
-    $('#micInfo').textContent = `テスト音（${state.testPitch} 約${Math.round(hz)}Hz・ア・` + (state.testRing ? '響きあり' : '響きなし')
-      + '）を鳴らしています。もう一度押すと響きのあり・なしが切り替わります。「止める」で止まります。';
+    $('#micInfo').textContent = `テスト音（${state.testPitch} 約${Math.round(hz)}Hz・ア・響きあり）を鳴らしています。もう一度押すか「止める」で止まります。`;
     run();
   }
 
@@ -862,7 +854,6 @@ button:disabled { opacity: .45; cursor: default; }
     $('#modeBadge').textContent = state.mode === 'mic' ? 'マイク' : 'テスト音';
     $('#startBtn').textContent = '止める';
     recUi();
-    $('#testBtn').setAttribute('aria-pressed', state.mode === 'test' ? 'true' : 'false');
     testLabel();
     state.hist = []; state.sprEma = null; state.quietSince = 0;
     state.glass.hist = []; state.glass.ema = null; state.glass.inSince = 0; glassStatus();
@@ -875,7 +866,7 @@ button:disabled { opacity: .45; cursor: default; }
     disconnectSources();
     state.mode = 'stopped';
     $('#startBtn').textContent = 'はじめる';
-    $('#testBtn').setAttribute('aria-pressed', 'false'); testLabel();
+    testLabel();
     $('#modeBadge').textContent = '止めています';
     recUi();
     state.glass.cap = null; glassStatus();
@@ -890,28 +881,16 @@ button:disabled { opacity: .45; cursor: default; }
   });
   $('#glassBtn').addEventListener('click', startCapture);
   $('#glassHz').addEventListener('change', (e) => setGlassTarget(parseFloat(e.target.value), true));
-  $('#testBtn').addEventListener('click', () => { if (state.mode === 'test') state.testRing = !state.testRing; startTest(); });
+  // the pressed button shows which tone is sounding
   function testLabel() {
-    const p = state.testPitch, on = state.mode === 'test';
-    $('#testBtn').textContent = 'テスト音 ' + p + (on ? (state.testRing ? '：響きあり' : '：響きなし') : '');
-    for (const k of Object.keys(TEST_PITCHES)) $('#pitch' + k).setAttribute('aria-pressed', k === p ? 'true' : 'false');
+    for (const k of Object.keys(TEST_PITCHES))
+      $('#pitch' + k).setAttribute('aria-pressed', state.mode === 'test' && k === state.testPitch ? 'true' : 'false');
   }
-  function setTestPitch(p, save) {
-    if (!TEST_PITCHES[p]) return;
-    state.testPitch = p;
-    if (save) try { localStorage.setItem(P_KEY, p); } catch {}
-    testLabel();
-    if (state.mode === 'test') startTest(); // switch the sounding tone at once
-  }
-  for (const k of Object.keys(TEST_PITCHES)) $('#pitch' + k).addEventListener('click', () => setTestPitch(k, true));
-  try { setTestPitch(localStorage.getItem(P_KEY) || 'D4', false); } catch { testLabel(); }
-  for (const [id, r] of [['#rangeVoice', 'voice'], ['#rangeWide', 'wide']]) {
-    $(id).addEventListener('click', () => {
-      state.range = r;
-      $('#rangeVoice').setAttribute('aria-pressed', r === 'voice'); $('#rangeWide').setAttribute('aria-pressed', r === 'wide');
-      if (state.mode === 'sample') drawAll(); else if (state.mode === 'stopped') drawSpectrum(state.buf);
-    });
-  }
+  // press a pitch to sound it, press the sounding one again to stop, press the other to switch at once
+  for (const k of Object.keys(TEST_PITCHES)) $('#pitch' + k).addEventListener('click', () => {
+    if (state.mode === 'test' && state.testPitch === k) { stop(); return; }
+    state.testPitch = k; startTest();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { stopRec(); return; } // keep what was recorded before leaving
     revive();
