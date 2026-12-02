@@ -149,7 +149,7 @@ button:disabled { opacity: .45; cursor: default; }
   <section class="panel">
     <div class="chart-head">
       <h2>いまの声の形</h2>
-      <div class="legend"><span><i class="l-raw"></i>いまの声</span><span><i class="l-now"></i>山の頂上をつないだ線</span><span><i class="l-target"></i>目標の形（目安）</span><span><i class="l-band"></i>2.5〜3.5kHz</span></div>
+      <div class="legend"><span><i class="l-raw"></i>いまの声</span><span><i class="l-now"></i>山の頂上をつないだ線</span><span><i class="l-target"></i>目標の形（フローレスの平均）</span><span><i class="l-band"></i>2.5〜3.5kHz</span></div>
     </div>
     <canvas id="spec" aria-label="周波数ごとの強さのグラフ"></canvas>
   </section>
@@ -214,8 +214,13 @@ button:disabled { opacity: .45; cursor: default; }
   };
   const FINE_FFT = 32768, GLASS_MS = 10000, GLASS_OK = 1, GLASS_NEAR = 3, GLASS_SPAN = 6;
 
-  // ---------- the target shape (dB below the strongest peak), a rough guide ----------
-  const TARGET = [[40, -20], [80, -6], [150, 0], [600, -2], [1000, -10], [1800, -22], [2800, -14], [3500, -18], [5000, -32], [8000, -45], [20000, -70]];
+  // ---------- the target shape (dB below the strongest peak) ----------
+  // Measured 2026-12-02 from Juan Diego Flórez, "Italia" (17 songs, about 23k clearly voiced frames): the harmonic
+  // peaks of each frame relative to its strongest harmonic, median over all frames, raised 5 dB so the top is 0.
+  // 200 Hz–7 kHz is measured (accompaniment leaks in a little); below 200 Hz is a guess, and 6–8 kHz is smoothed.
+  const TARGET = [[40, -25], [80, -15], [150, -7], [200, -5], [300, -3], [400, -2], [600, 0], [800, -7], [1000, -11],
+    [1400, -14], [1800, -20], [2200, -22], [2500, -14], [2800, -12], [3200, -11], [3500, -23], [4000, -41], [5000, -51],
+    [6000, -52], [8000, -55], [20000, -70]];
   function targetDb(f) {
     if (f <= TARGET[0][0]) return TARGET[0][1];
     for (let i = 1; i < TARGET.length; i++) {
