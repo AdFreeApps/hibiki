@@ -163,7 +163,8 @@ button:disabled { opacity: .45; cursor: default; }
     <canvas id="hist" aria-label="3kHz帯の山の高さの、15秒間の変化"></canvas>
   </section>
 
-  <section class="panel" aria-label="グラス合わせ">
+  <!-- グラス合わせ: hidden for now (本人 2026-12-04「しばらくは使わない」). Remove `hidden` to bring it back. -->
+  <section class="panel" aria-label="グラス合わせ" id="glassPanel" hidden>
     <div class="chart-head">
       <h2>グラス合わせ</h2>
       <div class="legend"><span>グラスの音の高さとの差（Hz）</span></div>
@@ -515,7 +516,7 @@ button:disabled { opacity: .45; cursor: default; }
   }
   let glassMsgHold = 0;
   function glassFrame(now, levelDb) {
-    if (!state.fine) return;
+    if (!state.fine || $('#glassPanel').hidden) return;
     state.fine.getFloatFrequencyData(state.fbuf);
     const g = state.glass;
     if (g.cap) {
