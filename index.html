@@ -141,6 +141,7 @@ button:disabled { opacity: .45; cursor: default; }
     <div class="meter" aria-hidden="true"><span class="z1"></span><span class="z2"></span><span class="z3"></span><div class="needle" id="needle" style="left:62%"></div></div>
     <div class="scale" aria-hidden="true"><span>−45</span><span>−28</span><span>−18</span><span>0 dB</span></div>
     <div class="sub">
+      <span>声の高さ <b id="f0note">A3（220 Hz）</b></span>
       <span>いちばん強い成分 <b id="peakHz">220 Hz</b></span>
       <span>音量 <b id="level">—</b></span>
     </div>
@@ -209,7 +210,7 @@ button:disabled { opacity: .45; cursor: default; }
     mode: 'sample', ctx: null, analyser: null, stream: null, src: null, test: null, testPitch: 'D4',
     buf: null, tbuf: null, binHz: 48000 / FFT, sprEma: null, hist: [], quietSince: 0,
     wake: null, raf: 0, rec: null, zeroFrames: 0,
-    fine: null, fbuf: null,
+    fine: null, fbuf: null, ftbuf: null, f0s: [],
     glass: { target: null, cap: null, ema: null, hist: [], inSince: 0, best: 0 },
   };
   const FINE_FFT = 32768, GLASS_MS = 10000, GLASS_OK = 1, GLASS_NEAR = 3, GLASS_SPAN = 6;
@@ -267,6 +268,47 @@ button:disabled { opacity: .45; cursor: default; }
     const [, pi] = bandMax(buf, Math.max(r0, 50), r1);
     const voiced = levelDb === null || levelDb > GATE_DBFS;
     return { spr: high - low, peak: peakFreq(buf, pi), voiced };
+  }
+
+  // ---------- pitch: YIN on the time signal (at about 24 kHz), 70-1100 Hz ----------
+  // The strongest component is often the 2nd harmonic, so the pitch comes from the period, not from the spectrum.
+  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  let yinX = null, yinD = null;
+  function yinPitch(t, sr) {
+    // bring the rate down to about 24 kHz (a 96/192 kHz device gives fewer milliseconds in the same buffer)
+    const dec = Math.max(1, Math.round(sr / 24000)), sr2 = sr / dec;
+    const tMax = Math.floor(sr2 / 70), tMin = Math.floor(sr2 / 1100);
+    // a short window (30 ms) so vibrato does not smear the period
+    const W = Math.min(Math.max(tMax, Math.round(.03 * sr2)), Math.floor(t.length / dec) - tMax - 2);
+    if (W < tMax) return null;
+    const n = W + tMax + 2, start = t.length - dec * n;
+    if (!yinX || yinX.length !== n) { yinX = new Float32Array(n); yinD = new Float32Array(tMax + 2); }
+    const x = yinX, d = yinD;
+    for (let i = 0; i < n; i++) { let v = 0; for (let j = 0; j < dec; j++) v += t[start + dec * i + j]; x[i] = v / dec; }
+    // soften the high harmonics (two one-pole low-passes near 1.5 kHz): the 3 kHz ring would otherwise
+    // decide the shape of the wave, and with vibrato its period drifts much faster than the fundamental's
+    const al = 1 - Math.exp(-2 * Math.PI * 1500 / sr2);
+    for (let pass = 0; pass < 2; pass++) { let y = x[0]; for (let i = 0; i < n; i++) { y += al * (x[i] - y); x[i] = y; } }
+    let run = 0; d[0] = 1;
+    for (let tau = 1; tau <= tMax + 1; tau++) {
+      let s = 0;
+      for (let j = 0; j < W; j++) { const v = x[j] - x[j + tau]; s += v * v; }
+      run += s; d[tau] = run ? s * tau / run : 1;
+    }
+    let tau = -1, best = 1, bestAt = -1;
+    for (let k = Math.max(2, tMin); k <= tMax; k++) {
+      if (d[k] < .2) { while (k + 1 <= tMax && d[k + 1] < d[k]) k++; tau = k; break; }
+      if (d[k] < best) { best = d[k]; bestAt = k; }
+    }
+    if (tau < 0 && best < .35) tau = bestAt; // no clear dip: take the deepest one if it is still fairly periodic
+    if (tau < 0) return null;
+    const a = d[tau - 1], b = d[tau], c = d[tau + 1], q = a - 2 * b + c;
+    return sr2 / (tau + (q > 0 ? .5 * (a - c) / q : 0));
+  }
+  function pitchText(f) {
+    const m = 69 + 12 * Math.log2(f / 440), k = Math.round(m), cents = Math.round((m - k) * 100);
+    const off = Math.abs(cents) < 10 ? '' : (cents > 0 ? ' +' : ' −') + Math.abs(cents);
+    return `${NOTE_NAMES[((k % 12) + 12) % 12]}${Math.floor(k / 12) - 1}${off}（${Math.round(f)} Hz）`;
   }
 
   // ---------- colors from the CSS tokens ----------
@@ -411,13 +453,14 @@ button:disabled { opacity: .45; cursor: default; }
     const zone = $('#zone'), needle = $('#needle');
     $('#level').textContent = levelDb === null ? '—' : fmtDb(levelDb) + ' dBFS';
     if (!r.voiced) {
-      $('#spr').textContent = '—'; $('#peakHz').textContent = '—';
+      $('#spr').textContent = '—'; $('#peakHz').textContent = '—'; $('#f0note').textContent = '—';
       zone.className = 'pill none'; zone.textContent = '声を待っています'; needle.style.opacity = .25;
       return;
     }
     const v = state.sprEma;
     $('#spr').textContent = fmtDb(v);
     $('#peakHz').textContent = Math.round(r.peak).toLocaleString('ja-JP') + ' Hz';
+    $('#f0note').textContent = r.f0 ? pitchText(r.f0) : '—';
     const [cls, txt] = v >= Z_GOOD ? ['good', '響いている'] : v >= Z_LOW ? ['mid', 'ふつう'] : ['low', 'こもり気味'];
     zone.className = 'pill ' + cls; zone.textContent = txt;
     needle.style.opacity = 1;
@@ -541,6 +584,12 @@ button:disabled { opacity: .45; cursor: default; }
     // a real mic never gives exact zeros; about two seconds of them means the input has died
     if (state.mode === 'mic' && s === 0) { if (++state.zeroFrames > 120) { state.zeroFrames = 0; revive(); } } else state.zeroFrames = 0;
     const r = analyse(state.buf, levelDb);
+    // pitch: median of the last 15 readings (about a quarter second, so vibrato evens out), cleared when the voice stops
+    // the long analyser's time signal: a 96-384 kHz device leaves too few milliseconds in the short one
+    let f0 = null;
+    if (r.voiced) { state.fine.getFloatTimeDomainData(state.ftbuf); f0 = yinPitch(state.ftbuf, state.ctx.sampleRate); }
+    if (f0) { state.f0s.push(f0); if (state.f0s.length > 15) state.f0s.shift(); } else if (!r.voiced) state.f0s = [];
+    r.f0 = state.f0s.length ? [...state.f0s].sort((a, b) => a - b)[state.f0s.length >> 1] : null;
     if (r.voiced && isFinite(r.spr)) {
       state.sprEma = state.sprEma === null ? r.spr : state.sprEma + (r.spr - state.sprEma) * .2;
       state.quietSince = 0;
@@ -558,6 +607,7 @@ button:disabled { opacity: .45; cursor: default; }
   function drawAll() {
     if (state.mode !== 'sample') return;
     const r = analyse(state.buf, null);
+    r.f0 = 220; // the sample voice is A3
     state.sprEma = r.spr;
     setReadout(r, null);
     drawSpectrum(state.buf);
@@ -587,7 +637,7 @@ button:disabled { opacity: .45; cursor: default; }
     const fine = state.ctx.createAnalyser();
     fine.fftSize = FINE_FFT; fine.smoothingTimeConstant = 0; fine.minDecibels = -120; fine.maxDecibels = 0;
     a.connect(fine);
-    state.fine = fine; state.fbuf = new Float32Array(fine.frequencyBinCount);
+    state.fine = fine; state.fbuf = new Float32Array(fine.frequencyBinCount); state.ftbuf = new Float32Array(fine.fftSize);
   }
 
   function disconnectSources() {
