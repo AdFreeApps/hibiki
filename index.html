@@ -149,7 +149,7 @@ button:disabled { opacity: .45; cursor: default; }
   <section class="panel">
     <div class="chart-head">
       <h2>いまの声の形</h2>
-      <div class="legend"><span><i class="l-raw"></i>いまの声</span><span><i class="l-now"></i>山の頂上をつないだ線</span><span><i class="l-target"></i>目標の形（フローレスの平均）</span><span><i class="l-band"></i>2.5〜3.5kHz</span></div>
+      <div class="legend"><span><i class="l-raw"></i>いまの声</span><span><i class="l-now"></i>山の頂上をつないだ線</span><span><i class="l-target"></i>目標の形（デュボワの平均）</span><span><i class="l-band"></i>2.5〜3.5kHz</span></div>
     </div>
     <canvas id="spec" aria-label="周波数ごとの強さのグラフ"></canvas>
   </section>
@@ -215,12 +215,14 @@ button:disabled { opacity: .45; cursor: default; }
   const FINE_FFT = 32768, GLASS_MS = 10000, GLASS_OK = 1, GLASS_NEAR = 3, GLASS_SPAN = 6;
 
   // ---------- the target shape (dB below the strongest peak) ----------
-  // Measured 2026-12-02 from Juan Diego Flórez, "Italia" (17 songs, about 23k clearly voiced frames): the harmonic
-  // peaks of each frame relative to its strongest harmonic, median over all frames, raised 5 dB so the top is 0.
-  // 200 Hz–7 kHz is measured (accompaniment leaks in a little); below 200 Hz is a guess, and 6–8 kHz is smoothed.
-  const TARGET = [[40, -25], [80, -15], [150, -7], [200, -5], [300, -3], [400, -2], [600, 0], [800, -7], [1000, -11],
-    [1400, -14], [1800, -20], [2200, -22], [2500, -14], [2800, -12], [3200, -11], [3500, -23], [4000, -41], [5000, -51],
-    [6000, -52], [8000, -55], [20000, -70]];
+  // Measured 2026-12-04 from Cyrille Dubois, "Liszt: O lieb!" (25 songs with piano, about 22k clearly voiced frames):
+  // the harmonic peaks of each frame relative to its strongest harmonic, median over all frames, raised 6 dB so the top
+  // is 0. 200 Hz-5 kHz is measured (the piano leaks in a little; most notes are below 450 Hz); below 200 Hz is a guess,
+  // and above 5 kHz is smoothed. The previous shape (Juan Diego Florez, "Italia", 2026-12-02) peaked at 600 Hz and had a
+  // stronger 2.5-3.2 kHz band: [600, 0], [1000, -11], [1800, -20], [2200, -22], [2800, -12], [3200, -11], [4000, -41].
+  const TARGET = [[40, -30], [80, -22], [150, -15], [200, -11], [300, 0], [400, 0], [600, -2], [800, -5], [1000, -8],
+    [1400, -14], [1800, -22], [2200, -24], [2500, -20], [2800, -16], [3200, -20], [3500, -29], [4000, -48], [5000, -59],
+    [6000, -61], [8000, -64], [20000, -75]];
   function targetDb(f) {
     if (f <= TARGET[0][0]) return TARGET[0][1];
     for (let i = 1; i < TARGET.length; i++) {
